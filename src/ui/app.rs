@@ -133,6 +133,8 @@ pub struct App {
     /// Candidate log paths the raw view tails, and the state to return to.
     pub raw_log_paths: Vec<String>,
     pub raw_log_origin: AppState,
+    /// Max jobs to enrich with scontrol per refresh (0 = disable).
+    pub max_scontrol: usize,
 }
 
 impl App {
@@ -191,15 +193,18 @@ impl App {
             pinned: std::collections::HashSet::new(),
             raw_log_paths: Vec::new(),
             raw_log_origin: AppState::Normal,
+            max_scontrol: 10,
         }
     }
 
-    pub fn with_cli(user: Option<String>, partition: Option<String>) -> Self {
+    pub fn with_cli(user: Option<String>, partition: Option<String>, refresh_interval_secs: u64, max_scontrol: usize) -> Self {
         let mut app = Self::new();
         if user.is_some() {
             app.current_user = user;
         }
         app.current_partition = partition;
+        app.refresh_interval = Duration::from_secs(refresh_interval_secs);
+        app.max_scontrol = max_scontrol;
         app
     }
 
@@ -210,6 +215,7 @@ impl App {
             self.executor.clone(),
             self.current_user.clone(),
             self.current_partition.clone(),
+            self.max_scontrol,
         )
         .await
         .map_err(|e| e.to_string());
@@ -228,9 +234,10 @@ impl App {
         let user = self.current_user.clone();
         let partition = self.current_partition.clone();
         let generation = self.refresh_generation;
+        let max_scontrol = self.max_scontrol;
         let sender = self.event_sender.clone();
         tokio::spawn(async move {
-            let result = Self::fetch_jobs(executor, user, partition)
+            let result = Self::fetch_jobs(executor, user, partition, max_scontrol)
                 .await
                 .map_err(|e| e.to_string());
             let _ = sender.send(AppEvent::JobsFetched { generation, result });
@@ -508,6 +515,7 @@ impl App {
         executor: Arc<dyn SlurmExecutor>,
         user: Option<String>,
         partition: Option<String>,
+        max_scontrol: usize,
     ) -> Result<Vec<Job>> {
         let squeue_output = executor
             .squeue(user.as_deref(), partition.as_deref())
@@ -515,7 +523,7 @@ impl App {
         let mut jobs = SlurmParser::parse_squeue_output(&squeue_output)?;
 
         // Enrich the first few jobs with scontrol detail.
-        for job in jobs.iter_mut().take(10) {
+        for job in jobs.iter_mut().take(max_scontrol) {
             if let Ok(scontrol_output) = executor.scontrol_show_job(&job.job_id).await
                 && let Ok(fields) = SlurmParser::parse_scontrol_output(&scontrol_output)
             {

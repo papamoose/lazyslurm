@@ -59,6 +59,20 @@ struct Cli {
     partition: Option<String>,
 
     #[arg(
+        long = "refresh-interval",
+        default_value_t = 2,
+        help = "Auto-refresh interval in seconds (default: 2)"
+    )]
+    refresh_interval: u64,
+
+    #[arg(
+        long = "max-scontrol",
+        default_value_t = 10,
+        help = "Max jobs enriched with scontrol per refresh (default: 10, 0 to disable)"
+    )]
+    max_scontrol: usize,
+
+    #[arg(
         long = "json",
         help = "Fetch jobs once, print as JSON to stdout, and exit (headless mode)"
     )]
@@ -91,7 +105,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut terminal = Terminal::new(backend)?;
 
     // Create app and run
-    let mut app = App::with_cli(cli.user, cli.partition);
+    let mut app = App::with_cli(cli.user, cli.partition, cli.refresh_interval, cli.max_scontrol);
     let result = run_app(&mut terminal, &mut app).await;
 
     // Restore terminal
@@ -114,7 +128,7 @@ async fn run_headless(
     user: Option<String>,
     partition: Option<String>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut app = App::with_cli(user, partition);
+    let mut app = App::with_cli(user, partition, 2, 10);
     app.refresh_jobs().await?;
 
     if let Some(err) = &app.error_message {
