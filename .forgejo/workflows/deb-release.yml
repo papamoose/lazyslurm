@@ -1,0 +1,55 @@
+name: Deb Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    container:
+      image: ubuntu:26.04
+      options: ${{ matrix.arch == 'arm64' && '--platform linux/arm64' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Register QEMU binfmt
+        if: matrix.arch == 'arm64'
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support
+
+      - name: Install build deps
+        run: |
+          apt-get update && apt-get install -y \
+            devscripts debhelper cargo ca-certificates curl
+
+      - name: Update changelog version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          DEB_MAINTAINER_MODE=1 dch --newversion "${VERSION}-1" \
+            --distribution unstable "Automated ${GITHUB_REF_NAME} build"
+
+      - name: Build .deb
+        run: dpkg-buildpackage -us -uc -b
+
+      - name: Compute sha256 checksum
+        run: |
+          cd ..
+          sha256sum lazyslurm_*_${{ matrix.arch }}.deb \
+            > lazyslurm_*_${{ matrix.arch }}.deb.sha256
+
+      - name: Upload to Forgejo release
+        uses: softprops/action-gh-release@v3.0.1
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            ../lazyslurm_*_${{ matrix.arch }}.deb
+            ../lazyslurm_*_${{ matrix.arch }}.deb.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITEA_TOKEN }}

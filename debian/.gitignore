@@ -1,0 +1,11 @@
+# debhelper build artifacts
+/lazyslurm/
+/.debhelper/
+/debhelper-build-stamp
+/files
+/*.substvars
+/*.deb
+/*.dsc
+/*.changes
+/*.buildinfo
+/*.ddeb

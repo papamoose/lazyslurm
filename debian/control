@@ -1,0 +1,15 @@
+Source: lazyslurm
+Section: admin
+Priority: optional
+Maintainer: Tom Hill <tom@hill.xyz>
+Build-Depends: debhelper-compat (= 13), cargo
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: lazyslurm
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: A terminal UI for monitoring and managing Slurm jobs
+ A terminal UI for Slurm, like lazygit but for HPC clusters.
+ Monitor jobs, view node/partition state, and cancel jobs
+ from an interactive TUI.
