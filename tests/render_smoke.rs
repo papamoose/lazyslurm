@@ -2,7 +2,7 @@
 //! layout or unicode-width panic shows up here rather than only in a live
 //! terminal. They also pin that the right content reaches the screen.
 
-use lazyslurm::models::{AcctDetail, AcctEntry, Node, Partition};
+use lazyslurm::models::{AcctDetail, AcctEntry, FairShareEntry, Job, JobState, Node, Partition};
 use lazyslurm::ui::{ActiveTab, App, AppState, render_app, tab_rects};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
@@ -61,13 +61,72 @@ fn sample_entry() -> AcctEntry {
     }
 }
 
+fn sample_fairshare() -> FairShareEntry {
+    FairShareEntry {
+        account: "punim3036".into(),
+        user: "hilltj".into(),
+        raw_shares: Some(1),
+        norm_shares: Some(0.001),
+        raw_usage: Some(745_574),
+        effectv_usage: Some(0.001663),
+        fair_share: Some(0.1208),
+    }
+}
+
 #[test]
 fn tab_bar_shows_every_tab() {
     let app = App::new();
     let text = rendered_text(&app);
-    for label in ["Jobs", "Nodes", "Partitions", "History"] {
+    for label in ["Jobs", "Nodes", "Partitions", "History", "Usage"] {
         assert!(text.contains(label), "tab bar missing {label}");
     }
+}
+
+#[test]
+fn usage_tab_renders_fairshare_row_and_reading() {
+    let mut app = App::new();
+    app.active_tab = ActiveTab::Usage;
+    app.fairshare = vec![sample_fairshare()];
+    app.my_user = Some("hilltj".into());
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("hilltj"),
+        "fairshare row should show the user"
+    );
+    assert!(text.contains("0.1208"), "fairshare factor should render");
+    assert!(
+        text.contains("below the 0.5 midpoint"),
+        "a below-midpoint factor should read as penalised"
+    );
+}
+
+#[test]
+fn details_pane_shows_walltime_progress() {
+    let mut app = App::new();
+    let mut job = Job::new(
+        "48201".into(),
+        "train".into(),
+        "alice".into(),
+        JobState::Running,
+    );
+    job.time_used = Some("12:00:00".into());
+    job.time_limit = Some("24:00:00".into());
+    app.job_list.jobs = vec![job.clone()];
+    app.selected_job = Some(job);
+
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("Walltime"),
+        "walltime progress row should render"
+    );
+    assert!(text.contains("50%"), "should show the elapsed percentage");
+}
+
+#[test]
+fn all_users_toggle_shows_all_in_status_bar() {
+    let mut app = App::new();
+    app.current_user = None;
+    assert!(rendered_text(&app).contains("user all"));
 }
 
 #[test]
@@ -110,6 +169,56 @@ fn nodes_tab_renders_node_row() {
     assert!(text.contains("gpu-node-01"));
     assert!(text.contains("mixed"));
     assert!(text.contains("gpu:a100:4"));
+}
+
+#[test]
+fn nodes_tab_keeps_space_before_mem_with_wide_cpu_values() {
+    // A 128-core node fills the old 7-char CPU column exactly, leaving no
+    // gap before the memory column: "128/1282766G/1511G".
+    let mut app = App::new();
+    app.active_tab = ActiveTab::Nodes;
+    app.nodes = vec![Node {
+        name: "cpu-node-01".into(),
+        state: "allocated".into(),
+        cpus_alloc: 128,
+        cpus_idle: 0,
+        cpus_other: 0,
+        cpus_total: 128,
+        memory_mb: Some(1_547_264),   // 1511G
+        free_mem_mb: Some(2_833_000), // 2766G
+        gres: Some("tmpfs:7T".into()),
+        partition: "cpu".into(),
+    }];
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("128/128 2766G/1511G"),
+        "CPU and MEM columns must not merge, got: {text}"
+    );
+}
+
+#[test]
+fn nodes_tab_keeps_space_before_gpu_with_wide_mem_values() {
+    // A multi-TB node overflows the old 12-char MEM column, merging it with
+    // the GPU column: "11264G/11264Ggpu:a100:4".
+    let mut app = App::new();
+    app.active_tab = ActiveTab::Nodes;
+    app.nodes = vec![Node {
+        name: "fat-node-01".into(),
+        state: "idle".into(),
+        cpus_alloc: 0,
+        cpus_idle: 64,
+        cpus_other: 0,
+        cpus_total: 64,
+        memory_mb: Some(11_534_336), // 11264G
+        free_mem_mb: Some(11_534_336),
+        gres: Some("gpu:a100:4".into()),
+        partition: "gpu".into(),
+    }];
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("11264G/11264G gpu:a100:4"),
+        "MEM and GPU columns must not merge, got: {text}"
+    );
 }
 
 #[test]
@@ -217,6 +326,22 @@ fn jobs_filter_line_and_count_render() {
 }
 
 #[test]
+fn update_badge_shows_only_when_a_version_is_set() {
+    let mut app = App::new();
+    assert!(
+        !rendered_text(&app).contains("↑ v"),
+        "no badge without an available update"
+    );
+
+    app.update_available = Some("9.9.9".into());
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("↑ v9.9.9"),
+        "update pill shown in status bar, got: {text}"
+    );
+}
+
+#[test]
 fn pinned_job_shows_star_marker() {
     use lazyslurm::models::{Job, JobState};
     let mut app = App::new();
@@ -246,6 +371,23 @@ fn cancel_popup_shows_confirm_help_inside_window() {
     assert!(text.contains("Cancel job"), "popup prompt shown");
     assert!(text.contains("44"), "target job id shown");
     assert!(text.contains("confirm"), "y/n help shown inside the popup");
+}
+
+/// The popup has to carry the URL itself. It is what you fall back to when the
+/// terminal drops the clipboard escape, and there is no browser to open.
+#[test]
+fn update_popup_shows_the_url_and_the_new_version() {
+    let mut app = App::new();
+    app.update_available = Some("9.9.9".into());
+    app.state = AppState::UpdatePopup;
+
+    let text = rendered_text(&app);
+    assert!(
+        text.contains("https://crates.io/crates/lazyslurm"),
+        "URL shown so it can be copied by hand"
+    );
+    assert!(text.contains("v9.9.9"), "new version shown");
+    assert!(text.contains("dismiss"), "the way out is shown");
 }
 
 #[test]

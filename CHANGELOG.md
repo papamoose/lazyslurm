@@ -3,6 +3,49 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-08-10
+
+### Fixed
+- Clicking the update badge over SSH no longer sprays `xdg-open` errors across the
+  screen. The opener now runs with its output closed, and a host with no browser is
+  detected before it runs at all
+- On a host with no browser, the update badge copies the crates.io link to the clipboard
+  of your own terminal over OSC 52, and shows a dismissable popup with the link in it.
+  tmux and screen need clipboard passthrough turned on for the copy to reach you
+
+## [0.5.0] - 2026-08-10
+
+### Added
+- Themes. Nine ship with the app, `lazyslurm` (the default), `gruvbox-dark`,
+  `gruvbox-light`, `catppuccin-mocha`, `catppuccin-latte`, `nord`, `dracula`,
+  `tokyonight` and `tokyonight-day`. Press `T` for a picker that applies each one as you
+  move through it
+- Pick a theme with `--theme`, the `LAZYSLURM_THEME` environment variable, or
+  `theme = "..."` in `~/.config/lazyslurm/config.toml`. Confirming in the picker writes
+  the choice to that file, leaving the rest of it untouched
+- Custom themes from `~/.config/lazyslurm/themes/*.toml`, named after the file and able
+  to `extends` a built-in and override only the slots you care about
+- `--list-themes` and `--print-theme`, the latter emitting the active palette as a
+  starting point for your own
+- Nix flake, so you can run LazySlurm with `nix run github:hill/lazyslurm` or get a dev
+  shell with `nix develop`. Thanks to @ashan-p for contributing it! (#11)
+
+## [0.4.0] - 2026-07-25
+
+### Added
+- Usage tab showing your fairshare standing from `sshare`
+- Jobs default to your own user now; press `a` to toggle between your jobs and everyone's
+- Update notifications: a badge appears in the status bar when a newer release is on
+  crates.io, and clicking it opens the crates.io page. Opt out with `--no-update-check`
+  or the `LAZYSLURM_NO_UPDATE_CHECK` environment variable
+
+### Fixed
+- Nodes tab no longer merges the CPU and memory columns for nodes with large core
+  counts or memory. Thanks to @joan-aluja-oraa for the fix (#10)
+- User filter no longer falls back to showing all users when `$USER` is unset (for
+  example under `docker exec`); it now resolves your login name reliably
+- Corrected the binary download URLs in the README
+
 ## [0.3.1] - 2026-06-26
 
 ### Fixed

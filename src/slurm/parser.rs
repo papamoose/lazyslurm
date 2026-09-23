@@ -3,7 +3,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use regex::Regex;
 use std::collections::HashMap;
 
-use crate::models::{AcctDetail, AcctEntry, Job, JobState, Node, Partition};
+use crate::models::{AcctDetail, AcctEntry, FairShareEntry, Job, JobState, Node, Partition};
 
 pub struct SlurmParser;
 
@@ -66,6 +66,9 @@ impl SlurmParser {
                 if parts.len() > 6 {
                     job.partition = parts[6].trim().to_string();
                 }
+                if parts.len() > 7 {
+                    job.time_limit = non_null(parts[7]);
+                }
 
                 jobs.push(job);
             }
@@ -104,16 +107,19 @@ impl SlurmParser {
             job.end_time = Self::parse_slurm_time(end_time);
         }
 
-        if let Some(working_dir) = scontrol_fields.get("WorkDir") {
-            job.working_dir = Some(working_dir.clone());
-        }
-
-        if let Some(std_out) = scontrol_fields.get("StdOut") {
-            job.std_out = Some(std_out.clone());
-        }
-
-        if let Some(std_err) = scontrol_fields.get("StdErr") {
-            job.std_err = Some(std_err.clone());
+        // Fields copied verbatim from scontrol into an Option<String>.
+        let copies: [(&str, &mut Option<String>); 6] = [
+            ("WorkDir", &mut job.working_dir),
+            ("StdOut", &mut job.std_out),
+            ("StdErr", &mut job.std_err),
+            ("MinMemoryNode", &mut job.memory),
+            ("Reason", &mut job.reason),
+            ("TimeLimit", &mut job.time_limit),
+        ];
+        for (key, slot) in copies {
+            if let Some(value) = scontrol_fields.get(key) {
+                *slot = Some(value.clone());
+            }
         }
 
         if let Some(nodes) = scontrol_fields.get("NumNodes") {
@@ -124,23 +130,11 @@ impl SlurmParser {
             job.cpus = cpus.parse().ok();
         }
 
-        if let Some(memory) = scontrol_fields.get("MinMemoryNode") {
-            job.memory = Some(memory.clone());
-        }
-
-        if let Some(reason) = scontrol_fields.get("Reason") {
-            job.reason = Some(reason.clone());
-        }
-
         if let Some(exit_code) = scontrol_fields.get("ExitCode") {
             // Exit code format is usually "0:0" where first is exit code, second is signal
             if let Some(code) = exit_code.split(':').next() {
                 job.exit_code = code.parse().ok();
             }
-        }
-
-        if let Some(time_limit) = scontrol_fields.get("TimeLimit") {
-            job.time_limit = Some(time_limit.clone());
         }
     }
 
@@ -151,17 +145,10 @@ impl SlurmParser {
             return None;
         }
 
-        // Try parsing with seconds
-        if let Ok(dt) = NaiveDateTime::parse_from_str(time_str, "%Y-%m-%dT%H:%M:%S") {
-            return Some(dt.and_utc());
-        }
-
-        // Try parsing with microseconds
-        if let Ok(dt) = NaiveDateTime::parse_from_str(time_str, "%Y-%m-%dT%H:%M:%S%.f") {
-            return Some(dt.and_utc());
-        }
-
-        None
+        ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f"]
+            .iter()
+            .find_map(|fmt| NaiveDateTime::parse_from_str(time_str, fmt).ok())
+            .map(|dt| dt.and_utc())
     }
 
     pub fn get_job_log_paths(job: &Job) -> Vec<String> {
@@ -320,6 +307,41 @@ impl SlurmParser {
         entries
     }
 
+    /// Parse `sshare -P -n -o Account,User,RawShares,NormShares,RawUsage,EffectvUsage,FairShare`.
+    /// Account-aggregate rows (empty User) are dropped so only user rows remain.
+    pub fn parse_sshare(output: &str) -> Vec<FairShareEntry> {
+        let mut entries = Vec::new();
+
+        for line in output.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            let f: Vec<&str> = line.split('|').collect();
+            if f.len() < 7 {
+                continue;
+            }
+
+            let user = f[1].trim();
+            if user.is_empty() {
+                continue;
+            }
+
+            entries.push(FairShareEntry {
+                account: f[0].trim().to_string(),
+                user: user.to_string(),
+                raw_shares: f[2].trim().parse().ok(),
+                norm_shares: f[3].trim().parse().ok(),
+                raw_usage: f[4].trim().parse().ok(),
+                effectv_usage: f[5].trim().parse().ok(),
+                fair_share: f[6].trim().parse().ok(),
+            });
+        }
+
+        entries
+    }
+
     /// Parse `sacct -j` detail. The largest MaxRSS across the step rows is
     /// folded in. `None` if the allocation row is missing.
     pub fn parse_sacct_detail(output: &str, job_id: &str) -> Option<AcctDetail> {
@@ -448,6 +470,22 @@ mod cluster_tests {
         assert!(entries[0].succeeded());
         assert!(!entries[1].succeeded());
         assert_eq!(entries[1].exit_code, "1:0");
+    }
+
+    #[test]
+    fn parses_sshare_and_skips_account_rows() {
+        use crate::models::FairShareBand;
+        // A root/account aggregate (empty user) then two user rows.
+        let raw = "root||1|1.000000|1250000|1.000000|0.500000\n\
+                   hpc|alice|1|0.250000|745574|0.400000|0.120800\n\
+                   hpc|bob|1|0.250000|120000|0.100000|0.802000\n";
+        let entries = SlurmParser::parse_sshare(raw);
+        assert_eq!(entries.len(), 2, "the empty-user aggregate row is dropped");
+        assert_eq!(entries[0].user, "alice");
+        assert_eq!(entries[0].raw_usage, Some(745_574));
+        assert_eq!(entries[0].fair_share, Some(0.120800));
+        assert_eq!(entries[0].band(), Some(FairShareBand::Penalised));
+        assert_eq!(entries[1].band(), Some(FairShareBand::Boosted));
     }
 
     #[test]

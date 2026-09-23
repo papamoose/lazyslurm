@@ -1,11 +1,11 @@
 use crate::app::{ActiveTab, App, AppState, FocusPanel};
-use crate::{panel_rects, render_app, tab_rects};
+use crate::{dashboard_rows, panel_rects, render_app, tab_rects, update_badge_rect};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
     MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Position, Rect};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::{
     error::Error,
@@ -14,6 +14,10 @@ use std::{
 };
 
 pub async fn handle_key_event(app: &mut App, key: KeyEvent) -> Result<Option<()>, Box<dyn Error>> {
+    // The startup theme warning has had its moment by the time you reach for a
+    // key, and the status bar has better things to show.
+    app.theme_warning = None;
+
     match app.state {
         AppState::Normal => event_normal_state(app, key).await,
         AppState::UserSearchPopup => event_user_search_popup(app, key).await,
@@ -23,7 +27,35 @@ pub async fn handle_key_event(app: &mut App, key: KeyEvent) -> Result<Option<()>
         AppState::HistoryDetail => event_history_detail(app, key),
         AppState::FilterInput => event_filter_input(app, key),
         AppState::RawLog => event_raw_log(app, key),
+        AppState::ThemePicker => event_theme_picker(app, key),
+        AppState::UpdatePopup => event_update_popup(app, key),
     }
+}
+
+/// The update notice. Nothing to do but read the URL and dismiss it.
+fn event_update_popup(app: &mut App, key: KeyEvent) -> Result<Option<()>, Box<dyn Error>> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('c'), KeyModifiers::CONTROL) => return Ok(Some(())),
+        (KeyCode::Esc, _) | (KeyCode::Enter, _) | (KeyCode::Char('q'), _) => {
+            app.state = AppState::Normal;
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+/// Theme picker; moving the selection applies it, so Esc has to put the old
+/// one back.
+fn event_theme_picker(app: &mut App, key: KeyEvent) -> Result<Option<()>, Box<dyn Error>> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Char('c'), KeyModifiers::CONTROL) => return Ok(Some(())),
+        (KeyCode::Esc, _) | (KeyCode::Char('q'), _) => app.cancel_theme(),
+        (KeyCode::Enter, _) => app.commit_theme(),
+        (KeyCode::Up, _) | (KeyCode::Char('k'), _) => app.theme_picker_prev(),
+        (KeyCode::Down, _) | (KeyCode::Char('j'), _) => app.theme_picker_next(),
+        _ => {}
+    }
+    Ok(None)
 }
 
 /// Raw log view; scroll and exit (mouse capture is released for selection).
@@ -124,6 +156,7 @@ async fn event_normal_state(app: &mut App, key: KeyEvent) -> Result<Option<()>, 
         (KeyCode::Char('2'), _) => app.switch_tab(ActiveTab::Nodes),
         (KeyCode::Char('3'), _) => app.switch_tab(ActiveTab::Partitions),
         (KeyCode::Char('4'), _) => app.switch_tab(ActiveTab::History),
+        (KeyCode::Char('5'), _) => app.switch_tab(ActiveTab::Usage),
         (KeyCode::Left, _) | (KeyCode::Char('h'), _) if app.active_tab == ActiveTab::Jobs => {
             app.focus_left();
         }
@@ -163,6 +196,7 @@ async fn event_normal_state(app: &mut App, key: KeyEvent) -> Result<Option<()>, 
         (KeyCode::Char('p'), _) => {
             app.state = AppState::PartitionSearchPopup;
         }
+        (KeyCode::Char('a'), _) => app.toggle_all_users(),
         (KeyCode::Char('c'), _) if app.active_tab == ActiveTab::Jobs => {
             app.open_cancel_popup();
         }
@@ -176,6 +210,7 @@ async fn event_normal_state(app: &mut App, key: KeyEvent) -> Result<Option<()>, 
         (KeyCode::Char('P'), _) if app.active_tab == ActiveTab::Jobs => {
             app.toggle_pin();
         }
+        (KeyCode::Char('T'), _) => app.open_theme_picker(),
         // Open the raw log view from the focused inline Logs pane.
         (KeyCode::Char('y'), _)
             if app.active_tab == ActiveTab::Jobs && app.focus == FocusPanel::Logs =>
@@ -198,6 +233,9 @@ fn event_fullscreen(app: &mut App, key: KeyEvent) -> Result<Option<()>, Box<dyn 
         // On the Jobs pane the arrows move the selection; elsewhere they scroll.
         (KeyCode::Up, _) | (KeyCode::Char('k'), _) if on_jobs => app.select_previous_job(),
         (KeyCode::Down, _) | (KeyCode::Char('j'), _) if on_jobs => app.select_next_job(),
+        // Left/Right walk the table columns, htop-style, scrolling to reveal them.
+        (KeyCode::Left, _) | (KeyCode::Char('h'), _) if on_jobs => app.jobs_col_left(),
+        (KeyCode::Right, _) | (KeyCode::Char('l'), _) if on_jobs => app.jobs_col_right(),
         (KeyCode::Up, _) | (KeyCode::Char('k'), _) => app.fullscreen_scroll_up(1),
         (KeyCode::Down, _) | (KeyCode::Char('j'), _) => app.fullscreen_scroll_down(1),
         (KeyCode::PageUp, _) => app.fullscreen_scroll_up(PAGE),
@@ -293,6 +331,7 @@ pub async fn run_event_loop(
         if app.should_refresh() {
             app.start_refresh();
             app.refresh_active_tab();
+            app.sample_activity();
         }
 
         if last_tick.elapsed() >= tick_rate {
@@ -316,6 +355,15 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent, area: Rect) {
         return;
     }
 
+    // Clicking the update badge opens the crates.io page, or copies its URL.
+    if let MouseEventKind::Down(_) = mouse.kind
+        && let Some(badge) = update_badge_rect(app, dashboard_rows(area)[0])
+        && badge.contains(Position::new(mouse.column, mouse.row))
+    {
+        app.open_update_page();
+        return;
+    }
+
     // Panels and focus only exist on the Jobs dashboard; elsewhere the wheel
     // moves the list selection.
     if app.active_tab != ActiveTab::Jobs {
@@ -327,14 +375,7 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent, area: Rect) {
         return;
     }
 
-    let main = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // status bar (title + tabs)
-            Constraint::Min(0),    // panels
-            Constraint::Length(3), // help bar
-        ])
-        .split(area)[1];
+    let main = dashboard_rows(area)[1];
 
     match mouse.kind {
         MouseEventKind::Down(_) => {
